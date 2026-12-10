@@ -20,6 +20,7 @@
 #include <Locker.h>
 #include <Path.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 #include <DefaultColors.h>
 #include <InterfaceDefs.h>
@@ -27,6 +28,33 @@
 
 
 static BLocker sDesktopSettingsLock("desktop settings");
+
+
+/*!	Hokku: opens the settings file \a name, the user's, or else the default
+	one an application brings with it: an AppImage names a folder of them in
+	COSMOE_DEFAULT_APPEARANCE ("fonts", "appearance"), so that it has a look of
+	its own until the user chooses one. \a isDefault says which it was.
+*/
+static status_t
+open_settings_file(BFile& file, const BPath& basePath, const char* name,
+	bool& isDefault)
+{
+	isDefault = false;
+	BPath path(basePath);
+	path.Append(name);
+	status_t status = file.SetTo(path.Path(), B_READ_ONLY);
+	if (status == B_OK)
+		return B_OK;
+
+	const char* defaults = getenv("COSMOE_DEFAULT_APPEARANCE");
+	if (defaults == NULL || defaults[0] != '/')
+		return status;
+	BPath fallback(defaults, name);
+	if (file.SetTo(fallback.Path(), B_READ_ONLY) != B_OK)
+		return status;
+	isDefault = true;
+	return B_OK;
+}
 
 
 static int32
@@ -180,10 +208,8 @@ DesktopSettingsPrivate::_Load()
 
 	// read font settings
 
-	path = basePath;
-	path.Append("fonts");
-
-	status = file.SetTo(path.Path(), B_READ_ONLY);
+	bool isDefault;
+	status = open_settings_file(file, basePath, "fonts", isDefault);
 	if (status == B_OK) {
 		BMessage settings;
 		status = settings.Unflatten(&file);
@@ -253,10 +279,7 @@ DesktopSettingsPrivate::_Load()
 
 	// read appearance settings
 
-	path = basePath;
-	path.Append("appearance");
-
-	status = file.SetTo(path.Path(), B_READ_ONLY);
+	status = open_settings_file(file, basePath, "appearance", isDefault);
 	if (status == B_OK) {
 		BMessage settings;
 		status = settings.Unflatten(&file);
@@ -312,6 +335,14 @@ DesktopSettingsPrivate::_Load()
 			const char* controlLook;
 			if (settings.FindString("control look", &controlLook) == B_OK) {
 				fControlLook = controlLook;
+				// a default's add-on is named from the add-ons folder
+				// ("control_look/FlatControlLook"), wherever that is mounted
+				BPath addons;
+				if (isDefault && controlLook[0] != '/' && controlLook[0] != '\0'
+					&& find_directory(B_SYSTEM_ADDONS_DIRECTORY, &addons) == B_OK
+					&& addons.Append(controlLook) == B_OK) {
+					fControlLook = addons.Path();
+				}
 			}
 
 			const char* decorator;
