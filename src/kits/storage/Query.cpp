@@ -374,7 +374,12 @@ BQuery::GetNextDirents(struct dirent* buffer, size_t length, int32 count)
 	if (strlen(ref.name) >= capacity)
 		return B_BUFFER_OVERFLOW;
 	buffer->d_ino = ref.directory;
+#ifdef __APPLE__
+	buffer->d_seekoff = 0;
+	buffer->d_namlen = strlen(ref.name);
+#else
 	buffer->d_off = 0;
+#endif
 	buffer->d_type = DT_UNKNOWN;
 	buffer->d_reclen = sizeof(struct dirent);
 	strcpy(buffer->d_name, ref.name);
