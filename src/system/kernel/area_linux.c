@@ -1,9 +1,9 @@
 /*
  * Copyright 2026 the Hokku authors. MIT licence.
  *
- * Areas on Linux, shared between processes as on Haiku.
+ * Areas on Linux and macOS, shared between processes as on Haiku.
  *
- * Every area is backed by a POSIX shared memory object mapped MAP_SHARED,
+ * Every area is backed by an object mapped MAP_SHARED,
  * so clone_area() in another team maps the same pages. A registry in its own
  * shared memory object ("/hokku-areas-<uid>") lists every team's areas, so
  * area IDs are unique across processes and find_area(), get_area_info() and
@@ -113,6 +113,117 @@ static void delete_team_areas(void);
 static void reap_dead_teams(void);
 
 
+#ifdef __APPLE__
+/* Darwin shm objects cannot grow after their initial ftruncate. Use files
+ * in the user's private temporary directory so resize_area can grow a
+ * mapping without breaking existing clones. A process record lock survives
+ * neither a crash nor a fork, and replaces Linux's robust shared mutex.
+ * The local mutex serializes callers within a process. */
+#include <limits.h>
+
+static int sAreaDirectory = -1;
+static int sRegistryFD = -1;
+static pthread_mutex_t sRegistryLock = PTHREAD_MUTEX_INITIALIZER;
+
+
+static int
+open_object(const char* name, int flags, mode_t mode)
+{
+	return openat(sAreaDirectory, name + 1, flags | O_CLOEXEC | O_NOFOLLOW, mode);
+}
+
+
+static void
+unlink_object(const char* name)
+{
+	unlinkat(sAreaDirectory, name + 1, 0);
+}
+
+
+static bool
+registry_file_lock(short type)
+{
+	struct flock lock = {0};
+	lock.l_type = type;
+	lock.l_whence = SEEK_SET;
+	while (fcntl(sRegistryFD, F_SETLKW, &lock) < 0) {
+		if (errno != EINTR)
+			return false;
+	}
+	return true;
+}
+
+
+static void
+open_registry(void)
+{
+	char path[PATH_MAX];
+	size_t length = confstr(_CS_DARWIN_USER_TEMP_DIR, path, sizeof(path));
+	if (length == 0 || length > sizeof(path))
+		return;
+	sAreaDirectory = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (sAreaDirectory < 0)
+		return;
+
+	char name[64];
+	registry_name(name, sizeof(name));
+	sRegistryFD = open_object(name, O_CREAT | O_RDWR, 0600);
+	if (sRegistryFD >= 0 && registry_file_lock(F_WRLCK)) {
+		struct stat st;
+		if (fstat(sRegistryFD, &st) == 0
+			&& (st.st_size == sizeof(area_registry)
+				|| (st.st_size == 0 && ftruncate(sRegistryFD, sizeof(area_registry)) == 0))) {
+			area_registry* registry = mmap(NULL, sizeof(area_registry),
+				PROT_READ | PROT_WRITE, MAP_SHARED, sRegistryFD, 0);
+			if (registry != MAP_FAILED) {
+				if (registry->magic == 0) {
+					registry->version = kRegistryVersion;
+					registry->next_id = 1;
+					registry->magic = kRegistryMagic;
+				}
+				if (registry->magic == kRegistryMagic
+					&& registry->version == kRegistryVersion) {
+					sRegistry = registry;
+					atexit(delete_team_areas);
+					reap_dead_teams();
+				} else
+					munmap(registry, sizeof(area_registry));
+			}
+		}
+		registry_file_lock(F_UNLCK);
+	}
+	if (sRegistry == NULL) {
+		if (sRegistryFD >= 0)
+			close(sRegistryFD);
+		close(sAreaDirectory);
+	}
+}
+
+
+static bool
+lock_registry(void)
+{
+	pthread_once(&sRegistryOnce, open_registry);
+	if (sRegistry == NULL)
+		return false;
+	pthread_mutex_lock(&sRegistryLock);
+	if (registry_file_lock(F_WRLCK))
+		return true;
+	pthread_mutex_unlock(&sRegistryLock);
+	return false;
+}
+
+
+static void
+unlock_registry(void)
+{
+	registry_file_lock(F_UNLCK);
+	pthread_mutex_unlock(&sRegistryLock);
+}
+#else
+#define open_object shm_open
+#define unlink_object shm_unlink
+
 static void
 open_registry(void)
 {
@@ -214,6 +325,9 @@ unlock_registry(void)
 }
 
 
+#endif
+
+
 static registry_area*
 find_entry(area_id id)
 {
@@ -248,7 +362,7 @@ release_entry(registry_area* entry)
 	}
 	char name[64];
 	backing_name(backing, name, sizeof(name));
-	shm_unlink(name);
+	unlink_object(name);
 }
 
 
@@ -314,13 +428,13 @@ map_backing(area_id backing, size_t size, uint32 protection, bool create)
 {
 	char name[64];
 	backing_name(backing, name, sizeof(name));
-	int fd = shm_open(name, create ? (O_RDWR | O_CREAT | O_EXCL) : O_RDWR,
+	int fd = open_object(name, create ? (O_RDWR | O_CREAT | O_EXCL) : O_RDWR,
 		0600);
 	if (fd < 0)
 		return NULL;
 	if (create && ftruncate(fd, page_round(size)) != 0) {
 		close(fd);
-		shm_unlink(name);
+		unlink_object(name);
 		return NULL;
 	}
 	void* address = mmap(NULL, page_round(size), mmap_protection(protection),
@@ -328,7 +442,7 @@ map_backing(area_id backing, size_t size, uint32 protection, bool create)
 	close(fd);
 	if (address == MAP_FAILED) {
 		if (create)
-			shm_unlink(name);
+			unlink_object(name);
 		return NULL;
 	}
 	return address;
@@ -431,7 +545,7 @@ add_area(const char* name, void** _address, area_id backing, size_t size,
 		if (isNew) {
 			char objectName[64];
 			backing_name(backing, objectName, sizeof(objectName));
-			shm_unlink(objectName);
+			unlink_object(objectName);
 		}
 		unlock_registry();
 		return B_NO_MEMORY;
@@ -630,7 +744,7 @@ resize_area(area_id id, size_t newSize)
 
 	char name[64];
 	backing_name(entry->backing, name, sizeof(name));
-	int fd = shm_open(name, O_RDWR, 0600);
+	int fd = open_object(name, O_RDWR, 0600);
 	/* Only grow the object: clones elsewhere may still map all of it. */
 	struct stat st;
 	if (fd < 0 || fstat(fd, &st) != 0
@@ -641,12 +755,21 @@ resize_area(area_id id, size_t newSize)
 		unlock_registry();
 		return B_NO_MEMORY;
 	}
-	close(fd);
-
 	pthread_mutex_lock(&sLocalLock);
 	local_area* local = find_local(id);
 	void* address = MAP_FAILED;
 	if (local != NULL) {
+#ifdef __APPLE__
+		/* Map first so failure leaves the old address usable. */
+		if (page_round(local->size) == page_round(newSize))
+			address = local->address;
+		else {
+			address = mmap(NULL, page_round(newSize), mmap_protection(entry->protection),
+				MAP_SHARED, fd, 0);
+			if (address != MAP_FAILED)
+				munmap(local->address, page_round(local->size));
+		}
+#else
 		/* Haiku resizes in place; move only when that's impossible, as
 		 * this implementation always has. */
 		address = mremap(local->address, page_round(local->size),
@@ -655,12 +778,14 @@ resize_area(area_id id, size_t newSize)
 			address = mremap(local->address, page_round(local->size),
 				page_round(newSize), MREMAP_MAYMOVE);
 		}
+#endif
 		if (address != MAP_FAILED) {
 			local->address = address;
 			local->size = newSize;
 		}
 	}
 	pthread_mutex_unlock(&sLocalLock);
+	close(fd);
 	if (address == MAP_FAILED) {
 		unlock_registry();
 		return B_NO_MEMORY;

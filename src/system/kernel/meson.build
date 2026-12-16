@@ -10,11 +10,11 @@ kernel_common_files = [
 ]
 
 # Platform-specific pieces, keyed by the machine they are compiled for:
-# - macOS: sem-macos.c (uses macOS-specific APIs, standalone)
+# - macOS and Linux share FIFO semaphores and mapped areas
 # - Windows: sem.cpp + semaphore.c (semaphore.c: POSIX semaphores on
 #   Windows, which sem.cpp no longer uses)
 # - Linux: sem.cpp (FIFO semaphores on pthread mutexes and conditions), and
-#   areas shared between processes (POSIX shared memory); elsewhere areas are
+#   areas shared between processes (POSIX shared memory); on Windows areas are
 #   still private to each process
 #
 # The build-machine list is needed because the tools that run during the build
@@ -22,7 +22,7 @@ kernel_common_files = [
 # tool library in src/kits).  A cross build to Windows must still get the POSIX
 # semaphore implementation for its rc.
 kernel_platform_files = {
-    'darwin': ['misc_minimal.c', 'sem-macos.c', 'area.c', 'fs/vfs.POSIX.cpp'],
+    'darwin': ['misc.c', 'sem.cpp', 'area_linux.c', 'fs/vfs.POSIX.cpp'],
     'windows': ['misc.c', 'sem.cpp', 'semaphore.c', 'area.c', 'fs/vfs.WIN.cpp'],
     'linux': ['misc.c', 'sem.cpp', 'area_linux.c', 'fs/vfs.POSIX.cpp'],
     'posix': ['misc.c', 'sem.cpp', 'area.c', 'fs/vfs.POSIX.cpp'],

@@ -167,7 +167,8 @@ main(int argc, char** argv)
 	}
 	int wstatus;
 	waitpid(pid, &wstatus, 0);
-	CHECK(WIFSIGNALED(wstatus) && WTERMSIG(wstatus) == SIGSEGV,
+	CHECK(WIFSIGNALED(wstatus)
+		&& (WTERMSIG(wstatus) == SIGSEGV || WTERMSIG(wstatus) == SIGBUS),
 		"writing a read-only area didn't fault");
 	CHECK(set_area_protection(area, B_READ_AREA | B_WRITE_AREA) == B_OK,
 		"unprotect");
