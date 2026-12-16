@@ -52,10 +52,12 @@ UnitTesterShell::LoadDynamicSuites()
 
 
 #ifdef __APPLE__
-#include <MacOSCompatibility.h>
-#endif
+int
+run_unit_tests(int argc, char *argv[])
+#else
 int
 main(int argc, char *argv[])
+#endif
 {
 	UnitTesterShell shell("Haiku Unit Testing Framework",
 		new SemaphoreSyncObject);

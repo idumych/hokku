@@ -10,6 +10,9 @@ if have_betest
   srcs_unittester = files(
     'UnitTester.cpp',
   )
+  if is_darwin
+    srcs_unittester += files('macos_unit_tester.mm')
+  endif
 
   executable(
     'UnitTester',
