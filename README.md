@@ -196,8 +196,8 @@ Each brought fixes with it; they are listed in [All changes from Cosmoe](docs/ch
 ## Building
 
 Hokku has no packages or releases of its own yet, so you build it from this repository.
-Its changes are made and tested on Linux. The macOS and Windows builds are upstream
-Cosmoe's: their steps below are upstream's, and they aren't tried with Hokku.
+Hokku builds on Linux and macOS. The Windows instructions come from upstream
+Cosmoe and haven't been verified with Hokku.
 
 ### Linux
 
@@ -250,23 +250,42 @@ The build goes into `builddir`, and programs are installed to `/usr/local/bin`.
 | An AppImage of one of Hokku's own apps | `packaging/appimage/build-appimage.sh APP` |
 | Old XEmbed tray icons | Install `xembedsniproxy` (part of Plasma) or `snixembed` |
 
-<details>
-<summary><strong>macOS</strong></summary>
+### macOS
 
 Install the Xcode command line tools (`xcode-select --install`) and
-[Homebrew](https://brew.sh/), then:
+[Homebrew](https://brew.sh/). Build from a regular checkout on APFS.
+Meson generates a case-sensitive Clang header overlay in `builddir` so that
+Haiku headers such as `String.h` can coexist with the SDK's `string.h`.
 
 ```bash
-brew install meson ninja pkg-config cairo pango libpng jpeg-turbo webp icu4c freetype fontconfig glib
+brew install meson ninja pkg-config bison flex cairo pango libpng jpeg-turbo webp icu4c freetype fontconfig glib
 make
-make install
+make test
 ```
 
-The build needs a case-sensitive volume, so `make` creates a disk image and builds there
-(you may see it mounted in the Finder). Command-line programs go to `/usr/local/bin`,
-graphical programs to `/usr/local/Applications` and fonts to `~/Library/Fonts/Cosmoe`.
+`make test` checks the library, Cocoa backend loading, shared areas, semaphores
+and image enumeration. In a logged-in desktop session, run
+`builddir/src/tests/macos_window_test` to open a native window that closes
+after its first redraw.
 
-</details>
+`make install` installs command-line programs in `/usr/local/bin`, app bundles
+in `/usr/local/Applications` and fonts in `~/Library/Fonts/Cosmoe`. To choose
+another prefix, run `make configure PREFIX="$HOME/.local"` before building.
+To run the kit tests without installing into the live system, stage the MIME
+database and point the test runner at it from the repository root.
+
+```bash
+db="$PWD/builddir/test-mime-db"
+sh data/install_mime_db.sh "$PWD/src/data/mime_db" \
+    "$PWD/builddir/src/bin/rc/rc-bootstrap" "$PWD/builddir/mime_db_builder" \
+    "$PWD/builddir" "$db"
+mkdir -p builddir/test-home
+HOME="$PWD/builddir/test-home" COSMOE_SYSTEM_MIME_DB="$db" ./run_unit_tests.sh -v2
+./run_kernel_tests.sh
+```
+
+The macOS backend uses Cocoa. Linux-specific features such as live queries
+through inotify, ALSA MIDI and X11 or Wayland desktop integration are unavailable.
 
 <details>
 <summary><strong>Windows</strong></summary>
