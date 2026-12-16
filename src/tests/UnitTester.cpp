@@ -51,6 +51,9 @@ UnitTesterShell::LoadDynamicSuites()
 // #pragma mark -
 
 
+#ifdef __APPLE__
+#include <MacOSCompatibility.h>
+#endif
 int
 main(int argc, char *argv[])
 {
