@@ -70,13 +70,13 @@ shared_library(
 )
 
 if host_machine.system() == 'linux'
-  subdir('testapps')
-  # These exercise the Linux query engine and Linux xattr ABI.
-  foreach name : ['BQueryWalkTest', 'LargeAttributeTest', 'AttributeOverflowTest']
-    executable(name, name + '.cpp',
-      include_directories: common_inc,
-      dependencies: [dep_libroot],
-      link_with: lib_libbe,
-      install: false)
-  endforeach
+	subdir('testapps')
+	# These exercise the Linux query engine and Linux xattr ABI.
+	foreach name : ['BQueryWalkTest', 'LargeAttributeTest', 'AttributeOverflowTest']
+		executable(name, name + '.cpp',
+			include_directories: common_inc,
+			dependencies: [dep_libroot],
+			link_with: lib_libbe,
+			install: false)
+	endforeach
 endif
