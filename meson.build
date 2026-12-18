@@ -35,7 +35,7 @@ endif
 
 # Add Objective-C/C++ support on macOS for Cocoa backend
 if is_darwin
-	add_languages('objc', 'objcpp', required: true)
+	add_languages('objc', 'objcpp', native: false, required: true)
 endif
 
 # Backend selection based on platform
@@ -128,7 +128,7 @@ if is_darwin
 	add_project_arguments(c_args, language: 'objc')
 	
 	objcpp = meson.get_compiler('objcpp')
-	add_project_arguments([c_args, cpp_args], language: 'objcpp')
+	add_project_arguments([c_args, cpp_args, '-std=c++17'], language: 'objcpp')
 
 	if host_platform_defines.length() > 0
 		add_project_arguments(host_platform_defines, language: ['objc', 'objcpp'])
@@ -237,14 +237,39 @@ if wayland_enabled
 	]
 endif
 
+if is_darwin
+	# String.h, StringList.h, Locale.h and Menu.h collide with SDK headers
+	# on case-insensitive volumes. Give these directories exact-case lookup.
+	virtual_root = meson.current_build_dir() / 'mac-headers'
+	virtual_dirs = [
+		'headers/os/support', 'headers/os/locale', 'headers/os/interface',
+		# Tracker's AutoLock.h and the kernel's list.h also differ only in case.
+		'headers/private/tracker', 'headers/private/kernel/util',
+	]
+	configure_file(
+		output: 'mac-headers.json',
+		command: [find_program('python3'), files('build/mac-headers.py'), virtual_root, virtual_dirs],
+		capture: true,
+	)
+	mac_args = ['-ivfsoverlay', meson.current_build_dir() / 'mac-headers.json']
+	real_dirs = []
+	foreach entry : public_inc_entries
+		if virtual_dirs.contains(entry)
+			real_dirs += ['mac-headers' / entry]
+		else
+			real_dirs += entry
+		endif
+	endforeach
+	public_inc_entries = real_dirs
+	add_project_arguments(mac_args, language: ['c', 'cpp', 'objc', 'objcpp'])
+endif
 public_inc = include_directories(public_inc_entries)
 common_inc = [ include_directories('.'), public_inc ]
 
 tracker_inc = include_directories([
 	'src/kits/tracker',
 	'src/kits/tracker/infowindow',
-	'headers/private/tracker',
-])
+] + (is_darwin ? [] : ['headers/private/tracker']))
 
 icon_inc = include_directories([
 	#  'src/libs/icon/shape',
@@ -552,12 +577,6 @@ libbe_rsrc = custom_target('libbe_rsrc',
         
     # Platform-specific resource object creation and library linking
     if is_darwin
-        custom_target('libbe_rsrc_o',
-            input: libbe_rsrc,
-            output: 'libbe_resources.o',
-            command: ['sh', '-c', 'echo "int dummy;" > /tmp/empty_$$.c && cc -c /tmp/empty_$$.c -o /tmp/empty_$$.o && ld -r -o @OUTPUT@ -sectcreate __TEXT __rsrc @INPUT@ /tmp/empty_$$.o && rm /tmp/empty_$$.c /tmp/empty_$$.o'],
-        )
-        
         # Build real libbe with resources embedded
         lib_libbe = shared_library(
             'be',
@@ -837,17 +856,19 @@ executable(
 
 # Themes for Appearance and hokku-theme
 install_subdir('data/themes', install_dir: dir_cosmoe_data)
-# The Haiku and Gonx looks for GTK 3 apps (data/linux/gtk/generate.py makes them)
-foreach theme : ['Haiku', 'Gonx']
-    install_subdir('data/linux/gtk' / theme, install_dir: dir_data / 'themes')
-    # and for Qt apps, through Kvantum (data/linux/kvantum/generate.py)
-    install_subdir('data/linux/kvantum' / theme, install_dir: dir_data / 'Kvantum')
-endforeach
-# BeOS's pointing hand and I-beam as Xcursor themes, with and without a
-# shadow (data/linux/cursors/generate.py makes them)
-foreach theme : ['Hokku', 'Hokku-Shadow']
-    install_subdir('data/linux/cursors' / theme, install_dir: dir_data / 'icons')
-endforeach
+if is_linux
+    # The Haiku and Gonx looks for GTK 3 apps (data/linux/gtk/generate.py makes them)
+    foreach theme : ['Haiku', 'Gonx']
+        install_subdir('data/linux/gtk' / theme, install_dir: dir_data / 'themes')
+        # and for Qt apps, through Kvantum (data/linux/kvantum/generate.py)
+        install_subdir('data/linux/kvantum' / theme, install_dir: dir_data / 'Kvantum')
+    endforeach
+    # BeOS's pointing hand and I-beam as Xcursor themes, with and without a
+    # shadow (data/linux/cursors/generate.py makes them)
+    foreach theme : ['Hokku', 'Hokku-Shadow']
+        install_subdir('data/linux/cursors' / theme, install_dir: dir_data / 'icons')
+    endforeach
+endif
 
 # Install-time tool: it fills in the MIME database on the machine doing the
 # install, so it is built for the build machine.
@@ -1188,7 +1209,7 @@ endif
 # Clean up stale libbe.so from /usr/local/lib if installing to a different directory
 # This prevents the dynamic linker from finding an outdated library.
 # Staged (DESTDIR) installs are for packaging and must not touch the host.
-if dir_lib != '/usr/local/lib'
+if is_linux and dir_lib != '/usr/local/lib'
     meson.add_install_script('sh', '-c',
         'if [ "$MESON_INSTALL_DESTDIR_PREFIX" = "$MESON_INSTALL_PREFIX" ] ' +
         '&& [ -f /usr/local/lib/libbe.so ]; then ' +

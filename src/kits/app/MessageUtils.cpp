@@ -80,6 +80,10 @@ entry_ref_unflatten(entry_ref *ref, const char *buffer, size_t size)
 
 	if (ref->device != ~(dev_t)0 && size > sizeof(ref->device)
 			+ sizeof(ref->directory)) {
+		if (memchr(buffer, 0, size - sizeof(ref->device) - sizeof(ref->directory)) == NULL) {
+			*ref = entry_ref();
+			return B_BAD_DATA;
+		}
 		ref->set_name(buffer);
 		if (ref->name == NULL) {
 			*ref = entry_ref();
