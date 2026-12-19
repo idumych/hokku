@@ -318,7 +318,8 @@ Some things work differently from Haiku. `entry_ref::name` is a full path here, 
 
 ## What's missing
 
-- **Drag and drop** from other programs doesn't work yet.
+- **Drag and drop:** files dragged in from other programs arrive as `"refs"`, but nothing can
+  be dragged out to them yet, and dropped text or images aren't taken.
 - **Printing, `BWindowStack`** and some other APIs are stubs. [TODO.md](TODO.md) has the list.
 - **Media Kit:** no audio writing, no video and no Opus.
 - **`BNetworkInterface` and `BNetworkRoster`** aren't there yet.

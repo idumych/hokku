@@ -404,6 +404,10 @@ by area. The [README](../README.md) has the short version.
   and text only when the owner offers text: an image was read as text by owners that answer
   any request (xclip). Copying images out isn't there yet; a Hokku app's own copies are text
   plus its message, as before.
+- **X11: files dropped from a file manager arrive** (XDND, version 5), as on Wayland: a
+  window accepts a drag that offers `text/uri-list` and gets a `B_SIMPLE_DATA` message
+  with its `"refs"`, on the view under the drop point. Before, X11 windows weren't drop
+  targets at all.
 - **`GetMouse()` reports the buttons as they are now**, even while the window is busy: a
   view tracking the mouse in `MouseDown()` never saw the button come up and looped forever.
   Presses and releases also update the position it falls back on, so the first click after
