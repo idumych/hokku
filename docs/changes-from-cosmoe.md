@@ -233,6 +233,14 @@ by area. The [README](../README.md) has the short version.
   apps that round each laid lines out a point short.
 - **Underline and strikeout are drawn.** `B_UNDERSCORE_FACE` and `B_STRIKEOUT_FACE` stay in
   the font's face and are drawn by `DrawString()`, so `BTextView` runs show them.
+- **`BTextView`'s caret sits where the text ends.** Text is drawn as shaped runs (kerning,
+  ligatures, emoji sequences, Arabic and Indic shaping), but the caret, clicks and line breaks
+  added up widths measured one character at a time, so the caret drifted from the text: 15 px
+  after each skin-tone or flag emoji, 30 px after a ZWJ family, a few px in kerned or non-Latin
+  text. Off Haiku the view now measures each run as it is drawn (the width buffer stays on
+  Haiku), and a click is placed by the width from the line's start. Tested by
+  `src/tests/kits/interface/textview_caret/TextViewCaretTest` under Xvfb: 6 of 8 strings
+  failed before, all pass after.
 - **Rotated text turns about its pen location**, as in app_server. The rotation was applied
   about the view's origin, so rotated text landed away from where it was drawn (a vertical
   ruler's numbers fell outside its view).
