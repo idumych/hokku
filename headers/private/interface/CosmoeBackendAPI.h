@@ -227,6 +227,11 @@ status_t cosmoe_window_clear_native_menubar(cosmoe_display_t display,
 // Clipboard support
 int cosmoe_display_set_clipboard_text(cosmoe_display_t display, const char* text, size_t length);
 char* cosmoe_display_get_clipboard_text(cosmoe_display_t display, size_t* out_length);
+// Hokku: the clipboard's data in the first of the MIME types it offers
+// (see CosmoeBackend::DisplayGetClipboardData); free() both results
+void* cosmoe_display_get_clipboard_data(cosmoe_display_t display,
+	const char* const* types, int32_t count, char** out_type,
+	size_t* out_length);
 
 // Running application list support
 int32_t cosmoe_display_get_app_list(cosmoe_display_t display, int32_t* team_ids,

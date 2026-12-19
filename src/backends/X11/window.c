@@ -30,6 +30,8 @@
 #include <stdbool.h>
 #include <unistd.h>
 #include <pthread.h>
+#include <poll.h>
+#include <errno.h>
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
 #include <X11/XKBlib.h>
@@ -3593,6 +3595,233 @@ display_set_clipboard_text(struct display *display, const char *text, size_t len
 	return 0;
 }
 
+/* Hokku: reading the clipboard in other formats (images, file lists).
+ *
+ * On a connection of its own, made on first use, so the caller's thread
+ * can wait for the owner's answers (and the INCR transfers of large
+ * images) without the display loop, which reads the main connection. */
+
+static pthread_mutex_t s_clipboard_reader_lock = PTHREAD_MUTEX_INITIALIZER;
+static Display *s_clipboard_reader = NULL;
+static Window s_clipboard_reader_window = None;
+
+/* the next event of `type` for the reader window (PropertyNotify only for
+ * `property`, as NewValue), waiting at most `timeout_ms` between events */
+static bool
+clipboard_reader_wait(Display *xdisplay, int type, Atom property,
+	int timeout_ms, XEvent *event)
+{
+	for (;;) {
+		while (XPending(xdisplay) > 0) {
+			XNextEvent(xdisplay, event);
+			if (event->xany.window != s_clipboard_reader_window
+				|| event->type != type)
+				continue;
+			if (type == PropertyNotify
+				&& (event->xproperty.atom != property
+					|| event->xproperty.state != PropertyNewValue))
+				continue;
+			return true;
+		}
+		struct pollfd pfd = { ConnectionNumber(xdisplay), POLLIN, 0 };
+		int ready = poll(&pfd, 1, timeout_ms);
+		if (ready < 0 && errno == EINTR)
+			continue;
+		if (ready <= 0)
+			return false;
+	}
+}
+
+/* converts the CLIPBOARD to `target` into the reader window's property and
+ * returns it (all of it, following INCR); NULL on failure */
+static unsigned char *
+clipboard_reader_convert(Display *xdisplay, Atom target, Atom *out_type,
+	size_t *out_length)
+{
+	Atom clipboard = XInternAtom(xdisplay, "CLIPBOARD", False);
+	Atom property = XInternAtom(xdisplay, "_HOKKU_CLIPBOARD_DATA", False);
+	Atom incr = XInternAtom(xdisplay, "INCR", False);
+	XEvent event;
+
+	XDeleteProperty(xdisplay, s_clipboard_reader_window, property);
+	XConvertSelection(xdisplay, clipboard, target, property,
+		s_clipboard_reader_window, CurrentTime);
+	XFlush(xdisplay);
+	if (!clipboard_reader_wait(xdisplay, SelectionNotify, None, 1000, &event)
+		|| event.xselection.property == None)
+		return NULL;
+
+	Atom type;
+	int format;
+	unsigned long items, after;
+	unsigned char *data = NULL;
+	if (XGetWindowProperty(xdisplay, s_clipboard_reader_window, property,
+			0, 0x1fffffff, True, AnyPropertyType, &type, &format, &items,
+			&after, &data) != Success)
+		return NULL;
+
+	if (type != incr) {
+		size_t length = items * (format == 32 ? sizeof(long)
+			: (size_t)format / 8);
+		unsigned char *result = malloc(length + 1);
+		if (result) {
+			memcpy(result, data, length);
+			result[length] = '\0';
+			*out_length = length;
+			*out_type = type;
+		}
+		if (data)
+			XFree(data);
+		return result;
+	}
+
+	/* INCR: deleting the property (done above) asks for each chunk; a
+	 * chunk of zero length ends it */
+	if (data)
+		XFree(data);
+	XFlush(xdisplay);
+	size_t size = 0;
+	unsigned char *result = NULL;
+	for (;;) {
+		if (!clipboard_reader_wait(xdisplay, PropertyNotify, property, 2000,
+				&event)) {
+			free(result);
+			return NULL;
+		}
+		data = NULL;
+		if (XGetWindowProperty(xdisplay, s_clipboard_reader_window, property,
+				0, 0x1fffffff, True, AnyPropertyType, &type, &format, &items,
+				&after, &data) != Success) {
+			free(result);
+			return NULL;
+		}
+		XFlush(xdisplay);
+		size_t length = items * (format == 32 ? sizeof(long)
+			: (size_t)format / 8);
+		if (length == 0) {
+			if (data)
+				XFree(data);
+			break;
+		}
+		unsigned char *bigger = realloc(result, size + length + 1);
+		if (!bigger) {
+			XFree(data);
+			free(result);
+			return NULL;
+		}
+		result = bigger;
+		memcpy(result + size, data, length);
+		size += length;
+		*out_type = type;
+		XFree(data);
+	}
+	if (result == NULL)
+		return NULL;
+	result[size] = '\0';
+	*out_length = size;
+	return result;
+}
+
+/* the first of `types` the CLIPBOARD's owner (not one of our windows)
+ * offers; `fallback`, if any, asked for directly when it doesn't say what
+ * it offers (no TARGETS) */
+static void *
+clipboard_reader_get(struct display *display, const char *const *types,
+	int32_t count, const char *fallback, char **out_type, size_t *out_length)
+{
+	if (out_type)
+		*out_type = NULL;
+	if (out_length)
+		*out_length = 0;
+	if (!display || !types || count <= 0)
+		return NULL;
+
+	pthread_mutex_lock(&s_clipboard_reader_lock);
+	if (s_clipboard_reader == NULL) {
+		s_clipboard_reader = XOpenDisplay(DisplayString(display->xdisplay));
+		if (s_clipboard_reader != NULL) {
+			XSetWindowAttributes attributes;
+			attributes.event_mask = PropertyChangeMask;
+			s_clipboard_reader_window = XCreateWindow(s_clipboard_reader,
+				DefaultRootWindow(s_clipboard_reader), -10, -10, 1, 1, 0,
+				CopyFromParent, InputOnly, CopyFromParent, CWEventMask,
+				&attributes);
+		}
+	}
+	Display *xdisplay = s_clipboard_reader;
+	if (xdisplay == NULL) {
+		pthread_mutex_unlock(&s_clipboard_reader_lock);
+		return NULL;
+	}
+
+	/* none, or one of ours: that holds only text (asked on the reader's
+	 * connection: the main one belongs to the display loop) */
+	Window owner = XGetSelectionOwner(xdisplay,
+		XInternAtom(xdisplay, "CLIPBOARD", False));
+	bool ours = owner == None;
+	for (int i = 0; i < display->num_windows && !ours; i++) {
+		if (display->windows[i] && display->windows[i]->xwindow == owner)
+			ours = true;
+	}
+	if (ours) {
+		pthread_mutex_unlock(&s_clipboard_reader_lock);
+		return NULL;
+	}
+
+	void *result = NULL;
+	Atom type;
+	size_t length = 0;
+	Atom *targets = (Atom *)clipboard_reader_convert(xdisplay,
+		XInternAtom(xdisplay, "TARGETS", False), &type, &length);
+	if (targets != NULL) {
+		size_t target_count = length / sizeof(Atom);
+		for (int32_t i = 0; i < count && result == NULL; i++) {
+			Atom wanted = XInternAtom(xdisplay, types[i], False);
+			for (size_t j = 0; j < target_count; j++) {
+				if (targets[j] != wanted)
+					continue;
+				size_t data_length = 0;
+				result = clipboard_reader_convert(xdisplay, wanted, &type,
+					&data_length);
+				if (result != NULL && data_length == 0) {
+					free(result);
+					result = NULL;
+				}
+				if (result != NULL) {
+					if (out_type)
+						*out_type = strdup(types[i]);
+					if (out_length)
+						*out_length = data_length;
+				}
+				break;
+			}
+		}
+		free(targets);
+	} else if (fallback != NULL) {
+		size_t data_length = 0;
+		result = clipboard_reader_convert(xdisplay,
+			XInternAtom(xdisplay, fallback, False), &type, &data_length);
+		if (result != NULL) {
+			if (out_type)
+				*out_type = strdup(fallback);
+			if (out_length)
+				*out_length = data_length;
+		}
+	}
+	pthread_mutex_unlock(&s_clipboard_reader_lock);
+	return result;
+}
+
+void *
+display_get_clipboard_data(struct display *display, const char *const *types,
+	int32_t count, char **out_type, size_t *out_length)
+{
+	return clipboard_reader_get(display, types, count, NULL, out_type,
+		out_length);
+}
+
+
+
 char *
 display_get_clipboard_text(struct display *display, size_t *out_length)
 {
@@ -3603,7 +3832,6 @@ display_get_clipboard_text(struct display *display, size_t *out_length)
 		*out_length = 0;
 	
 	Atom clipboard = XInternAtom(display->xdisplay, "CLIPBOARD", False);
-	Atom utf8_string = XInternAtom(display->xdisplay, "UTF8_STRING", False);
 	
 	/* Get the selection owner */
 	Window owner = XGetSelectionOwner(display->xdisplay, clipboard);
@@ -3646,86 +3874,15 @@ display_get_clipboard_text(struct display *display, size_t *out_length)
 		return NULL;
 	}
 	
-	/* Selection is owned by another application - request it via XConvertSelection */
-	
-	/* We need a window to receive the SelectionNotify event. Use first window. */
-	if (display->num_windows == 0)
-		return NULL;
-	
-	Window requestor = display->windows[0]->xwindow;
-	Atom selection_property = XInternAtom(display->xdisplay, "_COSMOE_SELECTION", False);
-
-	pthread_mutex_lock(&display->clipboard_state_lock);
-	display->clipboard_request_pending = true;
-	display->clipboard_response_ready = false;
-	display->clipboard_response_success = false;
-	display->clipboard_requestor = requestor;
-	display->clipboard_request_selection = clipboard;
-	display->clipboard_request_property = selection_property;
-	pthread_mutex_unlock(&display->clipboard_state_lock);
-	
-	/* Request the clipboard content */
-	XConvertSelection(display->xdisplay, clipboard, utf8_string, 
-		selection_property, requestor, CurrentTime);
-	XFlush(display->xdisplay);
-	
-	/* Wait for display loop to process SelectionNotify (with timeout). */
-	int max_attempts = 100; /* 1 second total timeout */
-	bool got_response = false;
-	bool conversion_succeeded = false;
-	
-	while (max_attempts-- > 0) {
-		pthread_mutex_lock(&display->clipboard_state_lock);
-		if (display->clipboard_response_ready) {
-			got_response = true;
-			conversion_succeeded = display->clipboard_response_success;
-			display->clipboard_request_pending = false;
-			pthread_mutex_unlock(&display->clipboard_state_lock);
-			break;
-		}
-		pthread_mutex_unlock(&display->clipboard_state_lock);
-		usleep(10000); /* 10ms */
-	}
-
-	if (!got_response) {
-		pthread_mutex_lock(&display->clipboard_state_lock);
-		display->clipboard_request_pending = false;
-		pthread_mutex_unlock(&display->clipboard_state_lock);
-	}
-	
-	if (!got_response) {
-		/* Timeout waiting for response */
-		return NULL;
-	}
-	
-	/* Check if the conversion succeeded */
-	if (!conversion_succeeded) {
-		/* Conversion failed */
-		return NULL;
-	}
-	
-	/* Read the property data */
-	Atom actual_type;
-	int actual_format;
-	unsigned long nitems, bytes_after;
-	unsigned char *prop_data = NULL;
-	
-	if (XGetWindowProperty(display->xdisplay, requestor, selection_property,
-			0, (~0L), True, /* Delete property after reading */
-			AnyPropertyType, &actual_type, &actual_format,
-			&nitems, &bytes_after, &prop_data) == Success && prop_data) {
-		char *result = malloc(nitems + 1);
-		if (result) {
-			memcpy(result, prop_data, nitems);
-			result[nitems] = '\0';
-			if (out_length)
-				*out_length = nitems;
-		}
-		XFree(prop_data);
-		return result;
-	}
-	
-	return NULL;
+	/* Selection is owned by another application: on the clipboard
+	 * reader's connection (Hokku), which also takes large text (INCR) and
+	 * asks only for a text type the owner offers, so an image isn't read
+	 * as text */
+	static const char *const text_types[] = { "UTF8_STRING",
+		"text/plain;charset=utf-8", "STRING", "text/plain" };
+	return clipboard_reader_get(display, text_types,
+		sizeof(text_types) / sizeof(text_types[0]), "UTF8_STRING", NULL,
+		out_length);
 }
 
 

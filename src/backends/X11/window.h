@@ -331,6 +331,12 @@ display_read_screen(struct display *display, int32_t x, int32_t y,
 char *
 display_get_clipboard_text(struct display *display, size_t *length);
 
+/* Hokku: the clipboard's data in the first of `types` (MIME types, most
+ * wanted first) it offers, malloc()ed, with the type in *out_type */
+void *
+display_get_clipboard_data(struct display *display, const char *const *types,
+	int32_t count, char **out_type, size_t *out_length);
+
 /* Fill up to max_count team IDs for app windows suitable for taskbar listing.
  * Returns the number of items written. */
 int32_t

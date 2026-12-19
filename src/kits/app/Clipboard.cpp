@@ -13,6 +13,8 @@
 
 #include <Application.h>
 #include <CosmoeBackendAPI.h>
+#include <Entry.h>
+#include <FileURIList.h>
 #include <OS.h>
 
 #include <stdio.h>
@@ -21,6 +23,7 @@
 
 #include <map>
 #include <string>
+#include <vector>
 
 static BClipboard sClipboard(NULL);
 BClipboard *be_clipboard = &sClipboard;
@@ -280,11 +283,31 @@ BClipboard::_DownloadFromSystem(bool force)
 
 	size_t length = 0;
 	char* text = cosmoe_display_get_clipboard_text(display, &length);
+
+	// Hokku: an image and files copied in other applications as well
+	// (the system clipboard of a Hokku app holds only text, so these
+	// always come from another one)
+	static const char* const kImageTypes[] = { "image/png", "image/jpeg",
+		"image/gif", "image/webp", "image/bmp" };
+	static const char* const kFileListTypes[] = { "text/uri-list",
+		"x-special/gnome-copied-files" };
+	char* imageType = NULL;
+	size_t imageLength = 0;
+	void* image = cosmoe_display_get_clipboard_data(display, kImageTypes,
+		sizeof(kImageTypes) / sizeof(kImageTypes[0]), &imageType,
+		&imageLength);
+	size_t fileListLength = 0;
+	char* fileList = (char*)cosmoe_display_get_clipboard_data(display,
+		kFileListTypes, sizeof(kFileListTypes) / sizeof(kFileListTypes[0]),
+		NULL, &fileListLength);
+	bool foreignData = image != NULL || fileList != NULL;
+
 	std::map<const BClipboard*, CommittedData>::iterator committed
 		= sCommitted.find(this);
 	if (committed != sCommitted.end()) {
-		if (committed->second.text == std::string(text != NULL ? text : "",
-				text != NULL ? length : 0)) {
+		if (!foreignData && committed->second.text
+				== std::string(text != NULL ? text : "",
+					text != NULL ? length : 0)) {
 			free(text);
 			*fData = committed->second.message;
 			fLastDownloadTime = now;
@@ -294,19 +317,31 @@ BClipboard::_DownloadFromSystem(bool force)
 		// someone else's now
 		sCommitted.erase(committed);
 	}
-	if (!text) {
-		fData->MakeEmpty();
-		fLastDownloadTime = now;
-		fHaveCachedData = true;
-		return B_OK;  // Empty clipboard is not an error
-	}
 
 	// Clear current data
 	fData->MakeEmpty();
 
 	// Add text data to the BMessage
-	status_t status = fData->AddData("text/plain", B_MIME_TYPE, text, length);
+	status_t status = B_OK;
+	if (text != NULL)
+		status = fData->AddData("text/plain", B_MIME_TYPE, text, length);
 	free(text);
+
+	if (image != NULL && imageType != NULL && imageLength > 0)
+		fData->AddData(imageType, B_MIME_TYPE, image, imageLength);
+	free(image);
+	free(imageType);
+
+	if (fileList != NULL) {
+		std::vector<std::string> paths
+			= paths_for_uri_list(fileList, fileListLength);
+		for (size_t i = 0; i < paths.size(); i++) {
+			entry_ref ref;
+			if (get_ref_for_path(paths[i].c_str(), &ref) == B_OK)
+				fData->AddRef("refs", &ref);
+		}
+		free(fileList);
+	}
 
 	if (status == B_OK) {
 		fLastDownloadTime = now;

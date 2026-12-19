@@ -1,4 +1,5 @@
 subdir('bbitmap')
+subdir('clipboarddrop')
 subdir('textview_caret')
 subdir('look')
 subdir('picture')

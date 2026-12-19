@@ -395,6 +395,15 @@ by area. The [README](../README.md) has the short version.
   other fields were lost, and a commit without text left the clipboard to whoever had it.
   A commit now always takes the system clipboard and `Lock()` gives the message back while
   the system clipboard still holds its text.
+- **Images and files copied in other programs reach `be_clipboard`.** Only text came
+  through. `Lock()` now also adds the first of `image/png`, `image/jpeg`, `image/gif`,
+  `image/webp` and `image/bmp` the system clipboard offers (as `B_MIME_TYPE` data under
+  that name), and files copied in a file manager (`text/uri-list` or
+  `x-special/gnome-copied-files`) as `"refs"`. On X11 the clipboard is read on a connection
+  of its own, which also takes large transfers (INCR, so images of megabytes and long text),
+  and text only when the owner offers text: an image was read as text by owners that answer
+  any request (xclip). Copying images out isn't there yet; a Hokku app's own copies are text
+  plus its message, as before.
 - **`GetMouse()` reports the buttons as they are now**, even while the window is busy: a
   view tracking the mouse in `MouseDown()` never saw the button come up and looped forever.
   Presses and releases also update the position it falls back on, so the first click after

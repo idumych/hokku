@@ -41,6 +41,7 @@
 #include <sys/epoll.h>
 #include <sys/timerfd.h>
 #include <sys/eventfd.h>
+#include <poll.h>
 #include <stdbool.h>
 #include <pthread.h>
 
@@ -11711,6 +11712,91 @@ display_get_clipboard_text(struct display *display, size_t *out_length)
 	}
 	
 	return clip_data.buffer;
+}
+
+/* Hokku: the selection's data in the first of `types` it offers, read on
+ * the caller's thread (a pipe the source writes into), as an image can be
+ * megabytes; NULL if it offers none of them or the source stalls */
+void *
+display_get_clipboard_data(struct display *display, const char *const *types,
+	int32_t count, char **out_type, size_t *out_length)
+{
+	if (out_type)
+		*out_type = NULL;
+	if (out_length)
+		*out_length = 0;
+	if (!display || !types || count <= 0
+		|| display->input_list.next == &display->input_list)
+		return NULL;
+
+	struct input *input = container_of(display->input_list.next,
+					   struct input, link);
+	struct data_offer *offer = input->selection_offer;
+	if (!offer)
+		return NULL;
+
+	const char *mime_type = NULL;
+	for (int32_t i = 0; i < count && !mime_type; i++) {
+		char **p;
+		wl_array_for_each(p, &offer->types) {
+			if (*p == NULL)
+				break;
+			if (strcmp(*p, types[i]) == 0) {
+				mime_type = types[i];
+				break;
+			}
+		}
+	}
+	if (!mime_type)
+		return NULL;
+
+	int fds[2];
+	if (pipe2(fds, O_CLOEXEC) == -1)
+		return NULL;
+	wl_data_offer_receive(offer->offer, mime_type, fds[1]);
+	close(fds[1]);
+	wl_display_flush(display->display);
+
+	size_t size = 0, capacity = 65536;
+	char *buffer = malloc(capacity);
+	bool complete = false;
+	while (buffer) {
+		struct pollfd pfd = { fds[0], POLLIN, 0 };
+		/* two seconds without data: the source is gone or stuck */
+		int ready = poll(&pfd, 1, 2000);
+		if (ready < 0 && errno == EINTR)
+			continue;
+		if (ready <= 0)
+			break;
+		if (size == capacity) {
+			char *bigger = realloc(buffer, capacity * 2);
+			if (!bigger)
+				break;
+			buffer = bigger;
+			capacity *= 2;
+		}
+		ssize_t got = read(fds[0], buffer + size, capacity - size);
+		if (got < 0 && errno == EINTR)
+			continue;
+		if (got < 0)
+			break;
+		if (got == 0) {
+			complete = true;
+			break;
+		}
+		size += got;
+	}
+	close(fds[0]);
+
+	if (!complete || size == 0) {
+		free(buffer);
+		return NULL;
+	}
+	if (out_type)
+		*out_type = strdup(mime_type);
+	if (out_length)
+		*out_length = size;
+	return buffer;
 }
 
 int32_t

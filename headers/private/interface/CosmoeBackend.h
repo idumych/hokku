@@ -150,6 +150,22 @@ public:
 	// Clipboard management
 	virtual int DisplaySetClipboardText(backend_display_t display, const char* text, size_t length) = 0;
 	virtual char* DisplayGetClipboardText(backend_display_t display, size_t* out_length) = 0;
+	// Hokku: the system clipboard's data in the first of `types` (MIME
+	// types, most wanted first) that it offers, malloc()ed, and the type
+	// chosen in *outType (malloc()ed); NULL if it offers none of them
+	virtual void* DisplayGetClipboardData(backend_display_t display,
+		const char* const* types, int32_t count, char** outType,
+		size_t* outLength)
+	{
+		(void)display;
+		(void)types;
+		(void)count;
+		if (outType != NULL)
+			*outType = NULL;
+		if (outLength != NULL)
+			*outLength = 0;
+		return NULL;
+	}
 	virtual int32_t DisplayGetAppList(backend_display_t display, int32_t* teamIDs,
 		int32_t maxCount) = 0;
 	virtual status_t DisplaySetAppWatcher(backend_display_t display,

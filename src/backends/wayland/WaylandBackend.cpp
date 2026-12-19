@@ -7,6 +7,7 @@
 
 #include "CosmoeBackend.h"
 #include "CosmoeBackendAPI.h"
+#include "FileURIList.h"
 #include <FindDirectory.h>
 #include <Rect.h>
 #include <dlfcn.h>
@@ -283,34 +284,6 @@ offers_uri_list(const char** types)
 }
 
 
-// "file:///home/x/a%20b.png" (or "file://host/...") as a local path; ""
-// for anything else
-std::string
-path_for_uri(std::string uri)
-{
-	while (!uri.empty() && (uri.back() == '\r' || uri.back() == '\n'))
-		uri.pop_back();
-	if (uri.compare(0, 7, "file://") != 0)
-		return "";
-	std::string rest = uri.substr(7);
-	size_t slash = rest.find('/');
-	if (slash == std::string::npos)
-		return "";
-	rest = rest.substr(slash);
-	std::string path;
-	for (size_t i = 0; i < rest.size(); i++) {
-		if (rest[i] == '%' && i + 2 < rest.size()
-			&& isxdigit((unsigned char)rest[i + 1])
-			&& isxdigit((unsigned char)rest[i + 2])) {
-			path += (char)strtol(rest.substr(i + 1, 2).c_str(), NULL, 16);
-			i += 2;
-		} else
-			path += rest[i];
-	}
-	return path;
-}
-
-
 void
 file_drop_received(void* data, size_t length, int32_t x, int32_t y,
 	void* userData)
@@ -332,16 +305,8 @@ file_drop_received(void* data, size_t length, int32_t x, int32_t y,
 	found->second.received.clear();
 	pthread_mutex_unlock(&sFileDropLock);
 
-	std::vector<std::string> paths;
-	std::istringstream lines(target.received);
-	std::string line;
-	while (std::getline(lines, line)) {
-		if (line.empty() || line[0] == '#')
-			continue;
-		std::string path = path_for_uri(line);
-		if (!path.empty())
-			paths.push_back(path);
-	}
+	std::vector<std::string> paths = BPrivate::paths_for_uri_list(
+		target.received.data(), target.received.size());
 	if (paths.empty() || target.handler == NULL)
 		return;
 	std::vector<const char*> list;
@@ -600,6 +565,14 @@ public:
 	virtual char* DisplayGetClipboardText(backend_display_t display, size_t* out_length)
 	{
 		return display_get_clipboard_text((struct display*)display, out_length);
+	}
+
+	virtual void* DisplayGetClipboardData(backend_display_t display,
+		const char* const* types, int32_t count, char** outType,
+		size_t* outLength)
+	{
+		return display_get_clipboard_data((struct display*)display, types,
+			count, outType, outLength);
 	}
 
 	virtual int32_t DisplayGetAppList(backend_display_t display, int32_t* teamIDs,

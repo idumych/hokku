@@ -205,6 +205,14 @@ public:
 		return display_get_clipboard_text((struct display*)display, out_length);
 	}
 
+	virtual void* DisplayGetClipboardData(backend_display_t display,
+		const char* const* types, int32_t count, char** outType,
+		size_t* outLength)
+	{
+		return display_get_clipboard_data((struct display*)display, types,
+			count, outType, outLength);
+	}
+
 	virtual int32_t DisplayGetAppList(backend_display_t display, int32_t* teamIDs,
 		int32_t maxCount)
 	{

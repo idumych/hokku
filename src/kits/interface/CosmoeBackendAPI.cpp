@@ -201,6 +201,23 @@ cosmoe_display_get_clipboard_text(cosmoe_display_t display, size_t* out_length)
 }
 
 
+void*
+cosmoe_display_get_clipboard_data(cosmoe_display_t display,
+	const char* const* types, int32_t count, char** out_type,
+	size_t* out_length)
+{
+	if (out_type != NULL)
+		*out_type = NULL;
+	if (out_length != NULL)
+		*out_length = 0;
+	CosmoeBackend* backend = GetBackend();
+	if (backend == NULL || types == NULL || count <= 0)
+		return NULL;
+	return backend->DisplayGetClipboardData((backend_display_t)display,
+		types, count, out_type, out_length);
+}
+
+
 int32_t
 cosmoe_display_get_app_list(cosmoe_display_t display, int32_t* team_ids,
 	int32_t max_count)

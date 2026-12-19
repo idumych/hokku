@@ -216,6 +216,11 @@ display_set_clipboard_text(struct display *display, const char *text, size_t len
 char*
 display_get_clipboard_text(struct display *display, size_t *out_length);
 
+/* Hokku: the clipboard's data in the first of the MIME types it offers */
+void *
+display_get_clipboard_data(struct display *display, const char *const *types,
+	int32_t count, char **out_type, size_t *out_length);
+
 int32_t
 display_get_app_list(struct display *display, int32_t *team_ids, int32_t max_count);
 
